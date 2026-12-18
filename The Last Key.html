@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>The Last Key</title>
+<meta name="claude:search" content="The Last Key is an HTML5 puzzle adventure in a dark mansion. Collect keys, open doors, dodge guards and spikes, and escape before the lamp burns out across five levels, followed by a side-scrolling night run chapter. Top-down maze game with keyboard, swipe and touch buttons.">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#0b0a12;color:#f3e9d2;font-family:Georgia,serif;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+#app{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:8px}
+#hud{display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:center;font-size:14px}
+#oil{width:110px;height:10px;border:1px solid #8a7444;border-radius:6px;overflow:hidden}
+#oil i{display:block;height:100%;background:#ffb52e}
+button{font:inherit;color:#f3e9d2;background:#1d1930;border:1px solid #8a7444;border-radius:8px;padding:6px 12px;cursor:pointer}
+#wrap{position:relative}
+canvas{display:block;border:2px solid #3a2f52;border-radius:8px}
+#screen{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;background:rgba(8,6,16,.92);padding:12px;border-radius:8px;overflow:auto}
+#screen h1{color:#ffc94d;font-size:clamp(24px,7vw,44px);letter-spacing:2px}
+#screen p{max-width:420px;line-height:1.45;font-size:clamp(12px,3.4vw,16px)}
+#screen button{background:#ffc94d;color:#1a1208;font-weight:bold;padding:9px 22px}
+#pad{display:none;grid-template-columns:repeat(3,62px);grid-template-rows:repeat(2,52px);gap:6px}
+#pad button{font-size:22px;touch-action:none}
+@media (pointer:coarse){#pad{display:grid}}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="hud">
+    <span id="lv"></span><span id="inv"></span>
+    <span id="lamp" style="display:contents"><span>Lamp</span><div id="oil"><i id="oilbar"></i></div></span>
+    <button id="restart">↻ Restart</button><button id="mute">🔊</button>
+  </div>
+  <div id="wrap"><canvas id="c"></canvas><div id="screen"></div></div>
+  <div id="pad">
+    <span></span><button data-d="0,-1">▲</button><span></span>
+    <button data-d="-1,0">◀</button><button data-d="0,1">▼</button><button data-d="1,0">▶</button>
+  </div>
+</div>
+<script>
+// # wall  P player  k iron key  D door  L last (golden) key  E exit
+// O oil  S spikes  H guard (left-right)  V guard (up-down)  X shadow
+const LEVELS=[
+{name:"The Door",time:60,tip:"Open the door with the iron key. Take the golden key, then get out.",map:[
+"###############",
+"#P....#.......#",
+"#.###.#.#####.#",
+"#...#...#...#.#",
+"###.#####.k.#.#",
+"#...#.....###.#",
+"#.###.#####...#",
+"#.....#...D.#.#",
+"#####.#.#####.#",
+"#O....#....L#E#",
+"###############"]},
+{name:"The Guards",time:65,tip:"Slip past the red guards. Watch their routes.",map:[
+"###############",
+"#P..#....k#...#",
+"#.#.#.###.#.#.#",
+"#.#...H.....#.#",
+"#.#####.#####.#",
+"#.....V.#..O..#",
+"#####.#.#.###.#",
+"#L..#.#...#...#",
+"###.#.###D#.###",
+"#...H.....#..E#",
+"###############"]},
+{name:"Spikes",time:70,tip:"Spikes rise and fall. Cross while they are down.",map:[
+"###############",
+"#P..S...#....k#",
+"###.###.#.###.#",
+"#k..#...S...#.#",
+"#.###.#####.#.#",
+"#..S..#O..#...#",
+"#####.#.#.###D#",
+"#.....S.#.....#",
+"#.#####.#####S#",
+"#...E#..D..S.L#",
+"###############"]},
+{name:"Three Locks",time:85,tip:"One key per door. Hurry before the lamp dies!",map:[
+"###############",
+"#k....#P....#k#",
+"#.###.#.###.#.#",
+"#.#O....#.....#",
+"#.###.###.###.#",
+"#...H...S...H.#",
+"###D#########.#",
+"#...#L..#...#.#",
+"#.V.###.D.V.D.#",
+"#.....S.#k..#E#",
+"###############"]},
+{name:"The Last Key",time:75,tip:"Grabbing the golden key wakes the Shadow. RUN!",map:[
+"###############",
+"#P....#......L#",
+"#.###.#.###.#.#",
+"#.#k..S...#.#.#",
+"#.#.#####.#...#",
+"#...#X..#...#.#",
+"###.#.#.###.#.#",
+"#O....#.....S.#",
+"#.###.#.###.###",
+"#E#...D...#..O#",
+"###############"]}
+];
+
+const W=15,H=11;
+const cv=document.getElementById('c'),g=cv.getContext('2d'),scr=document.getElementById('screen');
+let T=32,level=0,grid,p,guards,shadow,keys,gold,oil,clock,state='menu',held=[],moveCd=0,deaths=0,msg='',msgT=0,parts=[];
+
+function store(v){try{if(v===undefined)return +localStorage.getItem('lastkey')||0;localStorage.setItem('lastkey',v)}catch(e){return 0}}
+
+/* sound */
+let ac,muted=false;
+function beep(f,d=.1,type='square',vol=.05,delay=0){
+  if(muted)return;
+  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();
+  const o=ac.createOscillator(),a=ac.createGain(),t=ac.currentTime+delay;
+  o.type=type;o.frequency.value=f;a.gain.setValueAtTime(vol,t);a.gain.exponentialRampToValueAtTime(.001,t+d);
+  o.connect(a);a.connect(ac.destination);o.start(t);o.stop(t+d)}catch(e){}
+}
+const jingle=ns=>ns.forEach((n,i)=>beep(n,.18,'triangle',.08,i*.1));
+
+function load(n){
+  level=n;grid=[];guards=[];shadow=null;keys=0;gold=false;clock=0;held=[];moveCd=0;parts=[];
+  const L=LEVELS[n];oil=L.time;
+  L.map.forEach((row,y)=>{grid[y]=[...row].map((c,x)=>{
+    if(c==='P'){p={x,y,px:x,py:y,dir:1};return '.'}
+    if(c==='H'||c==='V'){guards.push({x,y,px:x,py:y,dx:c==='H'?1:0,dy:c==='V'?1:0,t:0});return '.'}
+    if(c==='X'){shadow={x,y,px:x,py:y,t:-1.5,awake:false};return '.'}
+    return c})});
+  say(L.tip,5);hud();
+}
+function say(t,s=2){msg=t;msgT=s}
+function hud(){
+  document.getElementById('lv').textContent=`Level ${level+1}/${LEVELS.length} · ${LEVELS[level].name}`;
+  document.getElementById('inv').textContent=`🗝️ ${keys}  ${gold?'🔑 Last Key':''}`;
+}
+function show(title,text,btn,fn){
+  state='menu';held=[];
+  scr.style.display='flex';
+  scr.innerHTML=`<h1>${title}</h1><p>${text}</p>`;
+  const b=document.createElement('button');b.textContent=btn;b.onclick=()=>{fn();b.blur()};scr.appendChild(b);
+}
+function play(n){autoT=0;setMode('maze');load(n);scr.style.display='none';state='play'}
+function menu(){
+  const s=store();setMode('maze');load(s);
+  show('THE LAST KEY','An old mansion, a dying lamp, and one last key.<br>Move with arrows / WASD, swipe, or the on-screen buttons. R = restart.',s?`Continue from level ${s+1}`:'Start game',()=>play(s));
+  if(s){const b=document.createElement('button');b.textContent='Start over';b.onclick=()=>{store(0);deaths=0;play(0)};scr.appendChild(b)}
+  if(unlocked()){const b=document.createElement('button');b.textContent='Chapter 2: The Night Run';b.onclick=startRun;scr.appendChild(b)}
+}
+function die(why){
+  deaths++;jingle([220,160,100]);
+  show('Caught!',why,'Try again',()=>play(level));
+}
+function burst(x,y,col){for(let i=0;i<18;i++)parts.push({x:x+.5,y:y+.5,vx:(Math.random()-.5)*5,vy:(Math.random()-.5)*5,l:.6,col})}
+
+const solid=c=>c==='#'||c==='D'||c==='E';
+function step(dx,dy){
+  const x=p.x+dx,y=p.y+dy,c=grid[y][x];
+  if(dx)p.dir=dx;
+  if(c==='#')return;
+  if(c==='D'){
+    if(!keys){say('It is locked. Find an iron key.');beep(90,.15);return}
+    keys--;grid[y][x]='.';burst(x,y,'#c98b4b');jingle([300,450]);hud();return;
+  }
+  if(c==='E'&&!gold){say('Only the Last Key opens this door.');beep(90,.15);return}
+  p.x=x;p.y=y;beep(130,.03,'sine',.04);
+  if(c==='k'){keys++;grid[y][x]='.';burst(x,y,'#cfd8e6');jingle([660,880])}
+  if(c==='O'){oil=Math.min(LEVELS[level].time,oil+25);grid[y][x]='.';burst(x,y,'#ff9d2e');jingle([400,520,640]);say('You found oil!')}
+  if(c==='L'){gold=true;grid[y][x]='.';burst(x,y,'#ffd54a');jingle([523,659,784,1047]);
+    if(shadow){shadow.awake=true;say('The Shadow is awake! RUN for the exit!',4);beep(55,1.2,'sawtooth',.1)}
+    else say('You have the Last Key! Now get out.',3)}
+  if(c==='E')win();
+  hud();
+}
+function win(){
+  jingle([523,659,784,1047,1319]);
+  if(level<LEVELS.length-1){
+    store(level+1);
+    show('The door is open!',`Level ${level+1} cleared. Oil left: ${Math.ceil(oil)} seconds.`,'Next level',()=>play(level+1));
+  }else{
+    store(0);unlocked(1);
+    show('🏆 FREEDOM!',`You opened the mansion door.<br>Times caught: ${deaths}.<br><br>But the Shadow followed you outside...<br><b id="count">Chapter 2 starts in 6</b>`,'Run now!',startRun);
+    autoT=6;
+  }
+}
+
+/* shortest path for the shadow */
+function chase(){
+  const q=[[p.x,p.y]],seen=new Set([p.x+','+p.y]);
+  while(q.length){const [x,y]=q.shift();
+    for(const [a,b] of [[1,0],[-1,0],[0,1],[0,-1]]){
+      const nx=x+a,ny=y+b,k=nx+','+ny;
+      if(seen.has(k)||solid(grid[ny][nx]))continue;
+      if(nx===shadow.x&&ny===shadow.y){shadow.x=x;shadow.y=y;return}
+      seen.add(k);q.push([nx,ny])}}
+}
+const spikesUp=()=>clock%2.4>1.3;
+
+function update(dt){
+  clock+=dt;oil-=dt;msgT-=dt;moveCd-=dt;
+  if(oil<=0){oil=0;return die('Your lamp went out. You are lost in the dark.')}
+  const ox=p.x,oy=p.y;
+  if(held.length&&moveCd<=0){moveCd=.15;const [dx,dy]=held[held.length-1];step(dx,dy);if(state!=='play')return}
+  for(const e of guards){
+    e.t+=dt;const bx=e.x,by=e.y;
+    if(e.t>=.45){e.t=0;
+      if(solid(grid[e.y+e.dy][e.x+e.dx])){e.dx*=-1;e.dy*=-1}
+      if(!solid(grid[e.y+e.dy][e.x+e.dx])){e.x+=e.dx;e.y+=e.dy}}
+    if((e.x===p.x&&e.y===p.y)||(e.x===ox&&e.y===oy&&bx===p.x&&by===p.y))return die('A guard spotted you.');
+  }
+  if(shadow&&shadow.awake){
+    shadow.t+=dt;const bx=shadow.x,by=shadow.y;
+    if(shadow.t>=.34){shadow.t=0;chase()}
+    if((shadow.x===p.x&&shadow.y===p.y)||(shadow.x===ox&&shadow.y===oy&&bx===p.x&&by===p.y))return die('The Shadow swallowed you.');
+  }
+  if(grid[p.y][p.x]==='S'&&spikesUp())return die('You hit the spikes.');
+}
+
+/* ===== Chapter 2: The Night Run ===== */
+const GOAL=600,GY=9,PX=3.2;
+let R,mode='maze',autoT=0;
+function unlocked(v){try{if(v===undefined)return !!localStorage.getItem('lastkey-run');localStorage.setItem('lastkey-run','1')}catch(e){return false}}
+function setMode(m){
+  mode=m;const run=m==='run';
+  document.getElementById('lamp').style.display=run?'none':'';
+  document.querySelectorAll('#pad button').forEach(b=>b.style.visibility=run&&b.dataset.d!=='0,-1'?'hidden':'');
+}
+function startRun(){
+  autoT=0;setMode('run');unlocked(1);held=[];parts=[];
+  R={y:GY,vy:0,jumps:0,dist:0,far:0,hearts:3,keys:0,inv:0,obs:[],coins:[],next:14,t:0,hint:4};
+  scr.style.display='none';state='play';runHud();
+}
+function runHud(){
+  document.getElementById('lv').textContent=`The Night Run · ${Math.min(GOAL,Math.floor(R.far))}/${GOAL} m`;
+  document.getElementById('inv').textContent=`${'❤️'.repeat(R.hearts)}  🗝️ ${R.keys}`;
+}
+function jump(){
+  if(state!=='play'||R.jumps>=2)return;
+  R.vy=R.jumps?-11.5:-13.5;R.jumps++;beep(R.jumps>1?620:420,.09,'triangle',.07);
+}
+function spawn(){
+  const r=Math.random(),x=17;let w=.9,o;
+  if(r<.3)o={type:'rock',x,w,h:.8,y:GY-.8};
+  else if(r<.52)o={type:'stump',x,w:.8,h:1.4,y:GY-1.4};
+  else if(r<.78){w=1.6+Math.random()*1.1;o={type:'pit',x,w,h:2,y:GY}}
+  else o={type:'bat',x,w:1,h:.6,y:GY-2.9};
+  R.obs.push(o);
+  if(o.type!=='bat'&&Math.random()<.7)for(let i=0;i<3;i++)R.coins.push({x:x+o.w/2-1+i,y:GY-(i===1?3.1:2.5)});
+}
+function hurt(){
+  R.hearts--;R.inv=1.6;jingle([220,150]);
+  if(R.hearts<=0){
+    show('The Shadow got you!',`You ran ${Math.floor(R.far)} m and grabbed ${R.keys} keys.`,'Run again',startRun);
+  }
+  runHud();
+}
+function runUpdate(dt){
+  R.t+=dt;R.inv-=dt;R.hint-=dt;
+  const speed=7+4*Math.min(1,R.far/GOAL),mx=speed*dt;
+  R.dist+=mx;R.far+=mx*1.2;R.next-=mx;
+  if(R.next<=0&&R.far<GOAL-30){spawn();R.next=speed*(.95+Math.random()*.55)}
+  for(const o of R.obs)o.x-=mx*(o.type==='bat'?1.15:1);
+  for(const c of R.coins)c.x-=mx;
+  R.vy+=38*dt;R.y+=R.vy*dt;
+  const overPit=R.obs.some(o=>o.type==='pit'&&PX>o.x+.15&&PX<o.x+o.w-.15);
+  if(R.y>=GY&&!overPit&&R.y<GY+.4){R.y=GY;R.vy=0;R.jumps=0}
+  if(R.y>GY+2){R.obs=R.obs.filter(o=>o.type!=='pit'||o.x>PX+3);R.y=GY-3;R.vy=0;R.jumps=1;hurt();if(state!=='play')return}
+  for(const o of R.obs){
+    if(o.type==='pit'||R.inv>0)continue;
+    if(PX+.3>o.x&&PX-.3<o.x+o.w&&R.y>o.y+.1&&R.y-1.2<o.y+o.h){hurt();if(state!=='play')return}
+  }
+  R.coins=R.coins.filter(c=>{
+    if(Math.abs(c.x-PX)<.6&&Math.abs(c.y-(R.y-.6))<.9){R.keys++;beep(880,.08,'triangle',.07);return false}
+    return c.x>-1});
+  R.obs=R.obs.filter(o=>o.x+o.w>-1);
+  if(R.far>=GOAL){
+    jingle([523,659,784,1047,784,1047,1319]);
+    show('🌅 YOU ESCAPED!',`The sun is up and the Shadow is gone for good.<br>Keys collected: ${R.keys} · Hearts left: ${R.hearts}`,'Run again',startRun);
+    const b=document.createElement('button');b.textContent='Play from Level 1';b.onclick=()=>{deaths=0;play(0)};scr.appendChild(b);
+  }
+  runHud();
+}
+function runDraw(){
+  const k=Math.min(1,R.far/GOAL),mix=(a,b)=>`rgb(${a.map((v,i)=>Math.round(v+(b[i]-v)*k))})`;
+  const sky=g.createLinearGradient(0,0,0,GY*T);
+  sky.addColorStop(0,mix([10,8,30],[92,150,220]));sky.addColorStop(1,mix([45,30,80],[255,170,90]));
+  g.fillStyle=sky;g.fillRect(0,0,cv.width,cv.height);
+  for(let i=0;i<45;i++){g.globalAlpha=(1-k)*(.5+.5*Math.sin(R.t*3+i));rect((i*7.3)%15,(i*3.7)%6,.05,.05,'#fff')}
+  g.globalAlpha=1;
+  circle(12*T,2*T,T*.8,mix([230,230,255],[255,230,120]));
+  const hill=(par,base,h,col)=>{g.fillStyle=col;const o=(R.dist*par)%5;
+    for(let i=-1;i<5;i++){const x=(i*5-o)*T;g.beginPath();g.moveTo(x-T,base*T);g.lineTo(x+2.5*T,(base-h)*T);g.lineTo(x+6*T,base*T);g.fill()}};
+  hill(.12,GY,4,mix([35,28,62],[120,100,150]));hill(.3,GY,2.5,mix([22,18,42],[70,110,90]));
+  rect(0,GY,15,2,mix([40,30,35],[110,80,50]));rect(0,GY,15,.25,mix([40,75,55],[90,170,70]));
+  for(const o of R.obs){
+    const X=(o.x+o.w/2)*T;
+    if(o.type==='pit'){rect(o.x,GY,o.w,2,'#05030a')}
+    if(o.type==='rock'){circle(X,(GY-.35)*T,T*.45,'#8b8796');circle(X-T*.12,(GY-.5)*T,T*.14,'#b3afbd')}
+    if(o.type==='stump'){rect(o.x,o.y,o.w,o.h,'#7a4a26');rect(o.x-.05,o.y,o.w+.1,.2,'#c99560')}
+    if(o.type==='bat'){const f=Math.sin(R.t*18)*T*.3,Y=(o.y+.3)*T;g.fillStyle='#2a0f3d';
+      g.beginPath();g.moveTo(X,Y);g.lineTo(X-T*.7,Y-f);g.lineTo(X-T*.3,Y+T*.2);g.lineTo(X+T*.3,Y+T*.2);g.lineTo(X+T*.7,Y-f);g.fill();
+      circle(X,Y,T*.24,'#3d1a57');circle(X-T*.09,Y-T*.04,T*.05,'#ff3b4e');circle(X+T*.09,Y-T*.04,T*.05,'#ff3b4e')}
+  }
+  for(const c of R.coins){circle((c.x)*T,c.y*T,T*.3,'rgba(255,213,74,.25)');keyIconRun(c.x*T,c.y*T)}
+  // shadow: moves closer as hearts drop
+  const sx=(-.2+(3-R.hearts)*.65)*T,sy=(GY-1+Math.sin(R.t*5)*.2)*T;
+  circle(sx,sy,T*1.1,'rgba(70,20,110,.75)');circle(sx+T*.15,sy-T*.2,T*.13,'#ff3b4e');circle(sx+T*.6,sy-T*.2,T*.13,'#ff3b4e');
+  if(R.inv<=0||Math.floor(R.t*12)%2){
+    const x=PX*T,y=R.y*T,s=R.jumps?.25:Math.sin(R.t*18)*.28;
+    g.strokeStyle='#2c3e66';g.lineWidth=T*.16;g.beginPath();g.moveTo(x,y-T*.4);g.lineTo(x+s*T,y);g.moveTo(x,y-T*.4);g.lineTo(x-s*T,y);g.stroke();
+    g.fillStyle='#3fa7a0';g.fillRect(x-T*.22,y-T*.95,T*.44,T*.6);
+    circle(x,y-T*1.15,T*.24,'#f1c9a0');circle(x+T*.4,y-T*.65,T*.11,'#ffb52e');
+  }
+  if(R.far>GOAL-60){const hx=PX+(GOAL-R.far)/1.2+1;rect(hx,GY-2,2.4,2,'#d8a06a');g.fillStyle='#a83c32';
+    g.beginPath();g.moveTo((hx-.3)*T,(GY-2)*T);g.lineTo((hx+1.2)*T,(GY-3.3)*T);g.lineTo((hx+2.7)*T,(GY-2)*T);g.fill();rect(hx+.9,GY-1.1,.6,1.1,'#5a3218')}
+  if(R.hint>0&&state==='play'){g.fillStyle='#fff';g.textAlign='center';g.textBaseline='middle';g.font=Math.max(11,T*.5)+'px Georgia';
+    g.fillText('Tap / Space to jump. Press twice to double jump.',cv.width/2,T*4)}
+}
+function keyIconRun(x,y){g.strokeStyle='#ffd54a';g.lineWidth=T*.09;g.beginPath();g.arc(x-T*.1,y,T*.1,0,7);g.moveTo(x,y);g.lineTo(x+T*.22,y);g.lineTo(x+T*.22,y+T*.13);g.stroke()}
+
+/* drawing */
+function circle(x,y,r,c){g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,7);g.fill()}
+function rect(x,y,w,h,c){g.fillStyle=c;g.fillRect(x*T,y*T,w*T,h*T)}
+function keyIcon(x,y,c){
+  const cx=(x+.5)*T,cy=(y+.5)*T+Math.sin(clock*4+x)*T*.07;
+  g.strokeStyle=c;g.lineWidth=T*.1;g.beginPath();g.arc(cx-T*.17,cy,T*.14,0,7);
+  g.moveTo(cx-T*.03,cy);g.lineTo(cx+T*.3,cy);g.lineTo(cx+T*.3,cy+T*.16);
+  g.moveTo(cx+T*.17,cy);g.lineTo(cx+T*.17,cy+T*.12);g.stroke();
+}
+function ease(o,dt){const k=Math.min(1,dt*18);o.px+=(o.x-o.px)*k;o.py+=(o.y-o.py)*k}
+
+function draw(dt){
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    const c=grid[y][x];
+    rect(x,y,1,1,(x+y)%2?'#2b2540':'#302a47');
+    if(c==='#'){rect(x,y,1,1,'#171326');rect(x+.05,y+.05,.9,.4,'#4a3f63');rect(x+.05,y+.53,.42,.4,'#413758');rect(x+.53,y+.53,.42,.4,'#413758')}
+    if(c==='D'){rect(x+.08,y+.04,.84,.96,'#8a552b');rect(x+.08,y+.25,.84,.09,'#555a66');rect(x+.08,y+.7,.84,.09,'#555a66');circle((x+.5)*T,(y+.52)*T,T*.1,'#111')}
+    if(c==='E'){rect(x+.06,y+.02,.88,.98,gold?'#ffc94d':'#5c4a1e');rect(x+.18,y+.14,.64,.86,gold?'#fff3c4':'#241b0c');if(!gold)circle((x+.5)*T,(y+.55)*T,T*.1,'#ffc94d')}
+    if(c==='k')keyIcon(x,y,'#cfd8e6');
+    if(c==='L')keyIcon(x,y,'#ffd54a');
+    if(c==='O'){circle((x+.5)*T,(y+.6)*T,T*.24,'#d9772b');rect(x+.42,y+.18,.16,.22,'#e8c27a')}
+    if(c==='S'){
+      const up=spikesUp(),warn=!up&&clock%2.4>.95;
+      g.fillStyle=up?'#e4e7ee':warn?'#b4696b':'#57516e';
+      for(let i=0;i<3;i++){const bx=(x+.12+i*.27)*T,by=(y+.82)*T,h=up?T*.55:T*.12;
+        g.beginPath();g.moveTo(bx,by);g.lineTo(bx+T*.11,by-h);g.lineTo(bx+T*.22,by);g.fill()}
+    }
+  }
+  for(const e of guards){ease(e,dt);const cx=(e.px+.5)*T,cy=(e.py+.5)*T;
+    circle(cx,cy,T*.34,'#c2364a');circle(cx-T*.12,cy-T*.06,T*.07,'#fff');circle(cx+T*.12,cy-T*.06,T*.07,'#fff')}
+  // player
+  ease(p,dt);const cx=(p.px+.5)*T,cy=(p.py+.5)*T;
+  g.fillStyle='#3fa7a0';g.beginPath();g.moveTo(cx,cy-T*.2);g.lineTo(cx+T*.3,cy+T*.4);g.lineTo(cx-T*.3,cy+T*.4);g.fill();
+  circle(cx,cy-T*.14,T*.2,'#f1c9a0');circle(cx+p.dir*T*.3,cy+T*.08,T*.09,'#ffb52e');
+  // darkness: lamp light
+  const r=T*(2.4+2.6*Math.min(1,oil/40))+Math.sin(clock*11)*T*.08;
+  const gr=g.createRadialGradient(cx,cy,r*.35,cx,cy,r);
+  gr.addColorStop(0,'rgba(5,3,10,0)');gr.addColorStop(1,'rgba(5,3,10,.95)');
+  g.fillStyle=gr;g.fillRect(0,0,cv.width,cv.height);
+  if(shadow){ease(shadow,dt);if(shadow.awake){const sx=(shadow.px+.5)*T,sy=(shadow.py+.5)*T;
+    circle(sx,sy,T*(.4+Math.sin(clock*9)*.05),'rgba(90,30,140,.9)');circle(sx-T*.13,sy-T*.05,T*.07,'#ff3b4e');circle(sx+T*.13,sy-T*.05,T*.07,'#ff3b4e')}}
+  for(const q of parts){q.x+=q.vx*dt;q.y+=q.vy*dt;q.l-=dt;if(q.l>0)rect(q.x,q.y,.1,.1,q.col)}
+  parts=parts.filter(q=>q.l>0);
+  if(msgT>0&&state==='play'){
+    let fs=Math.max(11,T*.42);g.font=fs+'px Georgia';
+    const tw=g.measureText(msg).width,max=cv.width-20;if(tw>max){fs*=max/tw;g.font=fs+'px Georgia'}
+    const top=p.py>5?4:cv.height-fs*2-4;
+    g.fillStyle='rgba(10,8,18,.85)';g.fillRect(4,top,cv.width-8,fs*2);
+    g.fillStyle='#ffe3a0';g.textAlign='center';g.textBaseline='middle';g.fillText(msg,cv.width/2,top+fs);
+  }
+  document.getElementById('oilbar').style.width=(oil/LEVELS[level].time*100)+'%';
+}
+
+function resize(){
+  const pad=getComputedStyle(document.getElementById('pad')).display!=='none'?118:0;
+  const hh=document.getElementById('hud').offsetHeight;
+  T=Math.max(16,Math.floor(Math.min((innerWidth-20)/W,(innerHeight-pad-hh-40)/H,52)));
+  cv.width=T*W;cv.height=T*H;
+}
+addEventListener('resize',resize);
+
+/* controls */
+const KEYS={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0],w:[0,-1],s:[0,1],a:[-1,0],d:[1,0]};
+function press(d){if(state!=='play')return;if(mode==='run'){if(d[1]<0)jump();return}held=held.filter(h=>h!==d);held.push(d);if(moveCd<=0){moveCd=.19;step(d[0],d[1])}}
+function release(d){held=held.filter(h=>h!==d)}
+addEventListener('keydown',e=>{
+  const k=e.key.length===1?e.key.toLowerCase():e.key;
+  if(k===' '&&mode==='run'&&state==='play'){e.preventDefault();if(!e.repeat)jump()}
+  if(KEYS[k]){e.preventDefault();if(!e.repeat)press(KEYS[k])}
+  if(k==='r'&&state==='play')mode==='run'?startRun():play(level);
+});
+addEventListener('keyup',e=>{const k=e.key.length===1?e.key.toLowerCase():e.key;if(KEYS[k])release(KEYS[k])});
+addEventListener('blur',()=>held=[]);
+document.querySelectorAll('#pad button').forEach(b=>{
+  const d=b.dataset.d.split(',').map(Number);
+  b.addEventListener('pointerdown',e=>{e.preventDefault();press(d)});
+  ['pointerup','pointerleave','pointercancel'].forEach(ev=>b.addEventListener(ev,()=>release(d)));
+});
+let sw=null;
+cv.addEventListener('pointerdown',e=>{if(mode==='run'){e.preventDefault();jump();sw=null;return}sw=[e.clientX,e.clientY]});
+cv.addEventListener('pointerup',e=>{
+  if(!sw||state!=='play')return;const dx=e.clientX-sw[0],dy=e.clientY-sw[1];sw=null;
+  if(Math.max(Math.abs(dx),Math.abs(dy))<20)return;
+  const d=Math.abs(dx)>Math.abs(dy)?[Math.sign(dx),0]:[0,Math.sign(dy)];step(d[0],d[1]);
+});
+document.getElementById('restart').onclick=e=>{e.target.blur();if(state==='play')mode==='run'?startRun():play(level)};
+document.getElementById('mute').onclick=e=>{muted=!muted;e.target.textContent=muted?'🔇':'🔊';e.target.blur()};
+
+let last=performance.now();
+function loop(now){
+  const dt=Math.min(.05,(now-last)/1000);last=now;
+  if(autoT>0){autoT-=dt;const c=document.getElementById('count');if(c)c.textContent='Chapter 2 starts in '+Math.ceil(autoT);if(autoT<=0)startRun()}
+  if(mode==='run'){if(state==='play')runUpdate(dt);runDraw()}
+  else{if(state==='play')update(dt);draw(dt)}requestAnimationFrame(loop);
+}
+menu();if(location.hash==='#chapter2')startRun();resize();requestAnimationFrame(loop);
+</script>
+</body>
+</html>
